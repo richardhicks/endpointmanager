@@ -1,12 +1,12 @@
 <#
 
 .SYNOPSIS
-    Intune Remediations remediation script for expired computer certificates from a specific issuer.
+    Intune Remediations remediation script for expired computer certificates from one or more specific issuers.
 
 .DESCRIPTION
-    Removes expired certificates issued by the certification authority set in $IssuerName from the local computer's Personal certificate store (Cert:\LocalMachine\My). Exits 0 when all matching certificates are removed or none are found, and 1 when any removal fails.
+    Removes expired certificates issued by any certification authority (CA) listed in $IssuerName from the local computer's Personal certificate store (Cert:\LocalMachine\My). Exits 0 when all matching certificates are removed or none are found, and 1 when any removal fails.
 
-    Set $IssuerName to the common name of the issuing CA (for example, 'Contoso Issuing CA 1') or to its full distinguished name exactly as shown in the certificate's Issuer property. The comparison is an exact match and is not case sensitive. The value must match the one in the detection script.
+    List each issuing CA on its own line in $IssuerName. Enter the common name of the CA (for example, 'Contoso Issuing CA 1') or its full distinguished name exactly as shown in the certificate's Issuer property. The comparison is an exact match and is not case sensitive. The list must match the one in the detection script.
 
     Private keys are kept by default. Set $DeletePrivateKey to $true to delete them with the certificates. Do not do this if certificates are renewed with the same key, because deleting the key also breaks the renewed certificate, or if the keys are needed to decrypt existing data.
 
@@ -27,7 +27,7 @@
     https://learn.microsoft.com/intune/intune-service/fundamentals/remediations
 
 .NOTES
-    Version:        1.0
+    Version:        1.1
     Creation Date:  December 24, 2026
     Last Updated:   December 24, 2026
     Author:         Richard Hicks
@@ -43,8 +43,12 @@ Param (
 
 )
 
-# Common name or full distinguished name of the issuing CA. Must match the detection script.
-$IssuerName = 'REPLACE WITH ISSUING CA NAME'
+# Common name or full distinguished name of each issuing CA, one per line. Must match the detection script.
+$IssuerName = @(
+
+    'REPLACE WITH ISSUING CA NAME'
+
+)
 
 # Set to $true to permanently delete private keys along with the certificates
 $DeletePrivateKey = $false
@@ -92,11 +96,14 @@ Get-ChildItem -Path $LogFolder -Filter 'Remediate-ExpiredComputerCertificate-*.l
 
 Try {
 
-    If ([string]::IsNullOrWhiteSpace($IssuerName) -or $IssuerName -eq 'REPLACE WITH ISSUING CA NAME') {
+    # Every entry must be filled in
+    If (@($IssuerName).Count -eq 0 -or @($IssuerName | Where-Object { [string]::IsNullOrWhiteSpace($_) -or $_ -eq 'REPLACE WITH ISSUING CA NAME' }).Count -gt 0) {
 
-        Throw 'IssuerName is not set. Edit the script and enter the name of the issuing CA.'
+        Throw 'IssuerName is not set, or has a blank or placeholder entry. Edit the script and enter the name of each issuing CA.'
 
     }
+
+    $IssuerList = "'$($IssuerName -join "', '")'"
 
     # Removing certificates from the computer store requires administrative rights
     If (-not ([Security.Principal.WindowsPrincipal][Security.Principal.WindowsIdentity]::GetCurrent()).IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator)) {
@@ -111,7 +118,7 @@ Try {
 
     $Expired = @(Get-ChildItem -Path $StorePath -ErrorAction Stop | Where-Object {
 
-        $_.NotAfter -lt $Now -and ($_.Issuer -eq $IssuerName -or $_.GetNameInfo('SimpleName', $true) -eq $IssuerName)
+        $_.NotAfter -lt $Now -and ($IssuerName -contains $_.Issuer -or $IssuerName -contains $_.GetNameInfo('SimpleName', $true))
 
     })
 
@@ -142,7 +149,7 @@ Try {
 
     #EndRegion
 
-    $Message = "Removed $($Removed.Count) of $($Expired.Count) expired certificate(s) issued by '$IssuerName'."
+    $Message = "Removed $($Removed.Count) of $($Expired.Count) expired certificate(s) issued by $IssuerList."
 
     If ($Removed.Count -gt 0) {
 
