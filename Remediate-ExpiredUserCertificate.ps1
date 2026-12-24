@@ -1,14 +1,14 @@
 <#
 
 .SYNOPSIS
-    Intune Remediations remediation script for expired user certificates from a specific issuer.
+    Intune Remediations remediation script for expired user certificates from one or more issuers.
 
 .DESCRIPTION
-    Removes expired certificates issued by the certification authority set in $IssuerName from the current user's Personal certificate store (Cert:\CurrentUser\My). Exits 0 when all matching certificates are removed or none are found, and 1 when any removal fails.
+    Removes expired certificates issued by any of the certification authorities listed in $IssuerName from the current user's Personal certificate store (Cert:\CurrentUser\My). Exits 0 when all matching certificates are removed or none are found, and 1 when any removal fails.
 
-    Set $IssuerName to the common name of the issuing CA (for example, 'Contoso Issuing CA 1') or to its full distinguished name exactly as shown in the certificate's Issuer property. The comparison is an exact match and is not case sensitive. The value must match the one in the detection script.
+    Add one entry to $IssuerName for each issuing CA. Each entry is the CA's common name (for example, 'Contoso Issuing CA 1') or its full distinguished name exactly as shown in the certificate's Issuer property. The comparison is an exact match and is not case sensitive. The list must match the one in the detection script.
 
-    Private keys are kept by default. Set $DeletePrivateKey to $true to delete them with the certificates. Do not do this if the issuer's certificates are used for S/MIME or EFS encryption, because data encrypted with a deleted key cannot be decrypted unless the key was archived or backed up.
+    Private keys are kept by default. Set $DeletePrivateKey to $true to delete them with the certificates. Do not do this if certificates from any listed issuer are used for S/MIME or EFS encryption, because data encrypted with a deleted key cannot be decrypted unless the key was archived or backed up.
 
     The script must run as the logged-on user. A transcript is written to C:\ProgramData\RMHCI\PowerShell. Transcripts from this script older than the number of days set in $LogRetentionDays are deleted on each run.
 
@@ -27,7 +27,7 @@
     https://learn.microsoft.com/intune/intune-service/fundamentals/remediations
 
 .NOTES
-    Version:        1.1
+    Version:        1.2
     Creation Date:  December 24, 2026
     Last Updated:   December 24, 2026
     Author:         Richard Hicks
@@ -43,8 +43,12 @@ Param (
 
 )
 
-# Common name or full distinguished name of the issuing CA. Must match the detection script.
-$IssuerName = 'REPLACE WITH ISSUING CA NAME'
+# Common names or full distinguished names of the issuing CAs, one per line. Must match the detection script.
+$IssuerName = @(
+
+    'REPLACE WITH ISSUING CA NAME'
+
+)
 
 # Set to $true to permanently delete private keys along with the certificates
 $DeletePrivateKey = $false
@@ -92,11 +96,15 @@ Get-ChildItem -Path $LogFolder -Filter 'Remediate-ExpiredUserCertificate-*.log' 
 
 Try {
 
-    If ([string]::IsNullOrWhiteSpace($IssuerName) -or $IssuerName -eq 'REPLACE WITH ISSUING CA NAME') {
+    $BlankIssuer = @($IssuerName | Where-Object { [string]::IsNullOrWhiteSpace($_) })
 
-        Throw 'IssuerName is not set. Edit the script and enter the name of the issuing CA.'
+    If (@($IssuerName).Count -eq 0 -or $BlankIssuer.Count -gt 0 -or $IssuerName -contains 'REPLACE WITH ISSUING CA NAME') {
+
+        Throw 'IssuerName is not set, or has a blank or placeholder entry. Edit the script and enter the name of each issuing CA.'
 
     }
+
+    $IssuerList = "'$($IssuerName -join "', '")'"
 
     # As SYSTEM, Cert:\CurrentUser is the SYSTEM account's store, not the user's
     If ([Security.Principal.WindowsIdentity]::GetCurrent().IsSystem) {
@@ -111,7 +119,7 @@ Try {
 
     $Expired = @(Get-ChildItem -Path $StorePath -ErrorAction Stop | Where-Object {
 
-        $_.NotAfter -lt $Now -and ($_.Issuer -eq $IssuerName -or $_.GetNameInfo('SimpleName', $true) -eq $IssuerName)
+        $_.NotAfter -lt $Now -and ($IssuerName -contains $_.Issuer -or $IssuerName -contains $_.GetNameInfo('SimpleName', $true))
 
     })
 
@@ -124,17 +132,19 @@ Try {
 
     ForEach ($Certificate in $Expired) {
 
+        $CertificateLabel = "$($Certificate.Thumbprint) from '$($Certificate.GetNameInfo('SimpleName', $true))'"
+
         # One failure does not prevent removal of the remaining certificates
         Try {
 
             Remove-Item -Path "$StorePath\$($Certificate.Thumbprint)" -DeleteKey:$DeletePrivateKey -ErrorAction Stop
-            $Removed += $Certificate.Thumbprint
+            $Removed += $CertificateLabel
 
         }
 
         Catch {
 
-            $Failed += "$($Certificate.Thumbprint) ($($_.Exception.Message))"
+            $Failed += "$CertificateLabel ($($_.Exception.Message))"
 
         }
 
@@ -142,7 +152,7 @@ Try {
 
     #EndRegion
 
-    $Message = "Removed $($Removed.Count) of $($Expired.Count) expired certificate(s) issued by '$IssuerName'."
+    $Message = "Removed $($Removed.Count) of $($Expired.Count) expired certificate(s) issued by $IssuerList."
 
     If ($Removed.Count -gt 0) {
 
